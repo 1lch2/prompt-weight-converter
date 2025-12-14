@@ -1,0 +1,302 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Prompt Converter</title>
+    <style>
+        :root {
+            --primary-color: #007bff;
+            --secondary-color: #6c757d;
+            --background-color: #f8f9fa;
+            --font-color: #333;
+            --card-background: #ffffff;
+            --card-shadow: 0 4px 8px rgba(0, 0, 0, 0.1);
+            --border-color: #dee2e6;
+            --success-color: #28a745;
+            --warning-color: #dc3545;
+        }
+
+        * {
+            margin: 0;
+            padding: 0;
+            box-sizing: border-box;
+        }
+
+        body {
+            font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto,
+                "Helvetica Neue", Arial, sans-serif;
+            background-color: var(--background-color);
+            color: var(--font-color);
+            line-height: 1.6;
+            overflow-x: hidden;
+        }
+
+        .container {
+            max-width: 1200px;
+            margin: 0 auto;
+            padding: 2rem 1rem;
+
+            .header {
+                margin: auto;
+                text-align: center;
+            }
+        }
+
+        .prompt-converter {
+            width: 100%;
+            padding: 2rem;
+            display: flex;
+            flex-direction: column;
+            gap: 1.5rem;
+        }
+
+        .converter-buttons {
+            display: flex;
+            justify-content: center;
+            gap: 1.5rem;
+            flex-wrap: wrap;
+        }
+
+        .convert-button {
+            padding: 12px 24px;
+            font-size: 1rem;
+            font-weight: 600;
+            color: white;
+            background: linear-gradient(45deg, var(--primary-color), #0056b3);
+            border: none;
+            border-radius: 50px;
+            cursor: pointer;
+            transition: all 0.3s ease;
+            box-shadow: 0 2px 4px rgba(0, 0, 0, 0.2);
+        }
+
+        .convert-button.nai2webui {
+            background: linear-gradient(45deg, var(--primary-color), #0056b3);
+        }
+
+        .convert-button.webui2nai {
+            background: linear-gradient(45deg, var(--secondary-color), #00b318);
+        }
+
+        .convert-button:hover {
+            transform: translateY(-2px);
+            box-shadow: 0 4px 8px rgba(0, 0, 0, 0.2);
+        }
+
+        .textareas-container {
+            display: flex;
+            gap: 1.5rem;
+        }
+
+        .textarea-wrapper {
+            flex: 1;
+            min-width: 0;
+
+            label {
+                display: block;
+                margin-bottom: 0.5rem;
+                font-weight: 600;
+                color: var(--font-color);
+            }
+        }
+
+        .textarea-wrapper textarea {
+            width: 100%;
+            height: 250px;
+            padding: 1rem;
+            border: 2px solid var(--border-color);
+            border-radius: 8px;
+            resize: vertical;
+            font-family: inherit;
+            font-size: 0.95rem;
+            line-height: 1.5;
+            transition: border-color 0.3s ease;
+            resize: none;
+        }
+
+        .textarea-wrapper textarea:focus {
+            outline: none;
+            border-color: var(--primary-color);
+            box-shadow: 0 0 0 2px rgba(0, 123, 255, 0.2);
+        }
+
+        .clear-buttons {
+            display: flex;
+            justify-content: center;
+        }
+
+        .clear-button {
+            padding: 12px 24px;
+            font-size: 1rem;
+            font-weight: 600;
+            color: white;
+            background: linear-gradient(45deg, var(--warning-color), #c82333);
+            border: none;
+            border-radius: 50px;
+            cursor: pointer;
+            transition: all 0.3s ease;
+            box-shadow: 0 2px 4px rgba(0, 0, 0, 0.2);
+        }
+
+        .clear-button:hover {
+            transform: translateY(-2px);
+            box-shadow: 0 4px 8px rgba(0, 0, 0, 0.2);
+        }
+
+        @media (max-width: 768px) {
+            .textareas-container {
+                flex-direction: column;
+                gap: 1rem;
+            }
+
+            .converter-buttons {
+                gap: 1rem;
+            }
+
+            .prompt-converter {
+                padding: 1rem;
+            }
+        }
+    </style>
+</head>
+
+<body>
+    <div class="container">
+        <div class="header">
+            <h1>提示词权重格式转换器</h1>
+        </div>
+        <div class="prompt-converter">
+            <div class="textareas-container">
+                <div class="textarea-wrapper webui">
+                    <label class="prompt-box" for="webui">Web UI (ComfyUI) 提示词</label>
+                    <textarea name="webui" id="webui" placeholder="输入 WebUI 格式提示词"></textarea>
+                </div>
+                <div class="textarea-wrapper nai">
+                    <label class="prompt-box" for="nai">Novel AI 提示词</label>
+                    <textarea name="nai" id="nai" placeholder="输入 NAI 格式提示词"></textarea>
+                </div>
+            </div>
+            <div class="clear-buttons">
+                <button class="clear-button" id="clearButton">
+                    清空文本框
+                </button>
+            </div>
+        </div>
+    </div>
+
+    <!-- Prompt convert script -->
+    <script>
+        /**
+ * 将 WebUI 格式提示词转换为 NAI 格式
+ * @param {string} webuiPrompt - WebUI 格式提示词，如 "(a:0.6), (b), (c8:0.6)"
+ * @returns {string} NAI 格式提示词
+ */
+        function webuiToNai(webuiPrompt) {
+            return webuiPrompt
+                .split(',')
+                .map((part) => {
+                    const trimmed = part.trim();
+                    const replaced = trimmed.replace(/_/g, ' ');
+
+                    // Unescape brackets
+                    const unescaped = replaced.replace(/\\\(/g, '(').replace(/\\\)/g, ')');
+
+                    // 匹配 (word:weight) 或 (word) 格式
+                    const match = unescaped.match(/^\((.+?)(?::(\d*\.?\d+))?\)$/);
+                    if (!match) return unescaped; // 如果不匹配则原样返回
+
+                    let word = match[1];
+                    const weight = match[2] !== undefined ? parseFloat(match[2]) : 1.05;
+
+                    // 检查提示词是否以数字结尾
+                    const endsWithDigit = /\d$/.test(word);
+
+                    // 如果以数字结尾，需要在结束双冒号前加空格
+                    if (endsWithDigit) {
+                        return `${weight}::${word} ::`;
+                    } else {
+                        return `${weight}::${word}::`;
+                    }
+                })
+                .join(', ');
+        }
+
+        /**
+         * 将 NAI 格式提示词转换为 WebUI 格式
+         * @param {string} naiPrompt - NAI 格式提示词，如 "0.5::a::, 1.05::b::, 0.6::c8 ::"
+         * @returns {string} WebUI 格式提示词
+         */
+        function naiToWebui(naiPrompt) {
+            return naiPrompt
+                .split(',')
+                .map((part) => {
+                    const trimmed = part.trim();
+                    const replaced = trimmed.replace(/_/g, ' ');
+
+                    // Escape brackets
+                    const escaped = replaced.replace(/\(/g, '\\(').replace(/\)/g, '\\)');
+
+                    // 匹配 weight::word:: 或 weight::word :: 格式（允许空格）
+                    const match = escaped.match(/^(\d*\.?\d+)::(.+?)::\s*$/);
+                    if (!match) return escaped; // 如果不匹配则原样返回
+
+                    const weight = parseFloat(match[1]);
+                    const word = match[2].trim(); // 去除可能的尾部空格
+
+                    // 如果权重是默认的 1.05，则不显示权重
+                    if (Math.abs(weight - 1.05) < 0.0001) {
+                        return `(${word})`;
+                    } else {
+                        return `(${word}:${weight})`;
+                    }
+                })
+                .join(', ');
+        }
+
+    </script>
+
+    <script>
+        document.addEventListener('DOMContentLoaded', function () {
+            const webuiTextarea = document.getElementById('webui');
+            const naiTextarea = document.getElementById('nai');
+            const clearButton = document.getElementById('clearButton');
+
+            const onWebuiPromptChange = function (prompt) {
+                webuiTextarea.value = prompt;
+                if (prompt.trim()) {
+                    const converted = webuiToNai(prompt);
+                    naiTextarea.value = converted;
+                } else {
+                    naiTextarea.value = '';
+                }
+            };
+
+            const onNaiPromptChange = function (prompt) {
+                naiTextarea.value = prompt;
+                if (prompt.trim()) {
+                    const converted = naiToWebui(prompt);
+                    webuiTextarea.value = converted;
+                } else {
+                    webuiTextarea.value = '';
+                }
+            };
+
+            webuiTextarea.addEventListener('input', function (e) {
+                onWebuiPromptChange(e.target.value);
+            });
+
+            naiTextarea.addEventListener('input', function (e) {
+                onNaiPromptChange(e.target.value);
+            });
+
+            clearButton.addEventListener('click', function () {
+                webuiTextarea.value = '';
+                naiTextarea.value = '';
+            });
+        });
+    </script>
+</body>
+
+</html>
