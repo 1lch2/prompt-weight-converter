@@ -191,9 +191,73 @@
             return prompt.replace(/<lora:[^>]+>/g, '');
         }
 
+        /**
+         * 识别被括号和双引号包裹的多tag权重并以括号为最小单位分割
+         * 示例:
+         * - "a, (b, c:1.2), d" -> ["a", "(b, c:1.2)", "d"]
+         * - "a, 1.2::b, c::, d" -> ["a", "1.2::b, c::", "d"]
+         */
+        function smartSplit(input) {
+            const result = [];
+            let current = '';
+            let parenDepth = 0;
+            let inColonPattern = false;
+
+            for (let i = 0; i < input.length; i++) {
+                const char = input[i];
+                const nextChar = input[i + 1];
+
+                if (char === '(') {
+                    parenDepth++;
+                    current += char;
+                } else if (char === ')') {
+                    parenDepth--;
+                    current += char;
+                } else if (char === ':' && nextChar === ':') {
+                    // Found ::
+                    current += char;
+                    current += nextChar;
+                    i++; // Skip the second colon
+
+                    // Check what comes after this :: to determine if we're starting or ending a pattern
+                    const remaining = input.substring(i + 1);
+                    // If followed by content then another ::, we're in a pattern
+                    // If followed by whitespace and comma or end, this pattern ends
+                    if (remaining.match(/^\s*[^,]/)) {
+                        inColonPattern = true;
+                    } else if (remaining.match(/^\s*(,|$)/)) {
+                        inColonPattern = false;
+                    }
+                } else if (char === ',' && parenDepth === 0 && !inColonPattern) {
+                    // Regular comma outside parentheses and not in colon pattern
+                    if (current.trim()) {
+                        result.push(current.trim());
+                    }
+                    current = '';
+                } else {
+                    current += char;
+
+                    // Check if we just added a colon (second part of ::)
+                    if (char === ':' && current.length >= 2 && current.slice(-2) === '::') {
+                        // Look ahead to see if this :: is the end of a pattern
+                        const remaining = input.substring(i + 1);
+                        if (remaining.match(/^\s*(,|$)/)) {
+                            inColonPattern = false;
+                        }
+                    }
+                }
+            }
+
+            // Add the last part
+            if (current.trim()) {
+                result.push(current.trim());
+            }
+
+            return result;
+        }
+
         function webuiToNai(webuiPrompt) {
-            return webuiPrompt
-                .split(',')
+            return smartSplit(webuiPrompt)
                 .map((part) => {
                     const trimmed = trimExtraWebuiTag(part.trim());
                     const replaced = trimmed.replace(/_/g, ' ');
@@ -220,8 +284,7 @@
         }
 
         function naiToWebui(naiPrompt) {
-            return naiPrompt
-                .split(',')
+            return smartSplit(naiPrompt)
                 .map((part) => {
                     const trimmed = part.trim();
                     const replaced = trimmed.replace(/_/g, ' ');
