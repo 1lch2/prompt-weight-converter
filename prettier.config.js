@@ -1,4 +1,4 @@
-module.exports = {
+export default {
   printWidth: 100,
   tabWidth: 2,
   useTabs: false,
@@ -9,7 +9,7 @@ module.exports = {
   trailingComma: 'es5',
   bracketSpacing: true,
   jsxSingleQuote: true,
-  jsxBracketSameLine: false,
+  bracketSameLine: false, // Replaced deprecated jsxBracketSameLine
   arrowParens: 'always',
   proseWrap: 'always',
 };
