@@ -78,325 +78,143 @@
  * - NAI -> WebUI -> NAI: Lossless conversion
  * - Default weight (1.05) handled correctly in both directions
  */
+type Format = 'webui' | 'nai';
+type Part = string | { weight: number; children: Part[] };
 
-/**
- * Trim lora tags from WebUI prompt
- * Example: "prompt <lora:example:0.8>" -> "prompt"
- */
+const NUMBER = '[+-]?(?:\\d+(?:\\.\\d*)?|\\.\\d+)';
+const WEBUI_WEIGHT = new RegExp(`:\\s*(${NUMBER})\\s*$`);
+const NAI_WEIGHT = new RegExp(`^(${NUMBER})\\s*::`);
+
 export function trimExtraWebuiTag(prompt: string): string {
   return prompt.replace(/<lora:[^>]+>/g, '');
 }
 
-/**
- * Normalize whitespace and commas in a string:
- * - Trim leading/trailing whitespace and commas
- * - Reduce multiple consecutive commas to single comma separator
- * - Remove empty items between commas
- * - Normalize whitespace around commas
- */
-function normalizeWhitespaceAndCommas(str: string): string {
-  // Split by comma, filter out empty items, then rejoin
-  return str
-    .split(',')
-    .map((s) => s.trim())
-    .filter((s) => s.length > 0)
-    .join(', ');
+function normalize(text: string): string {
+  return text.split(',').map((part) => part.trim()).filter(Boolean).join(', ');
 }
 
-/**
- * Normalize content inside parentheses/brackets/braces
- * Example: "(  a,,,  b  :  1.2  )" -> "(a, b:1.2)"
- * Special handling: preserve the last colon-number pattern as weight syntax
- */
-function normalizeInsideBrackets(content: string): string {
-  // First, normalize commas and spaces
-  content = normalizeWhitespaceAndCommas(content);
-
-  // Then remove spaces around the last colon (for weight syntax like "a, b : 1.2" -> "a, b:1.2")
-  // Match pattern: optional content, then colon with optional spaces, then number at end
-  content = content.replace(/\s*:\s*(\d*\.?\d+)\s*$/, ':$1');
-
-  return content;
+function isEscaped(text: string, index: number): boolean {
+  let slashes = 0;
+  while (index > 0 && text[--index] === '\\') slashes++;
+  return slashes % 2 === 1;
 }
 
-/**
- * Split WebUI prompt by commas while preserving parentheses groups
- * Example: "a, (b, c:1.2), d" -> ["a", "(b, c:1.2)", "d"]
- */
-function splitWebuiPrompt(input: string): string[] {
-  const result: string[] = [];
-  let current = '';
-  let parenDepth = 0;
-
-  for (let i = 0; i < input.length; i++) {
-    const char = input[i];
-
-    if (char === '(') {
-      parenDepth++;
-      current += char;
-    } else if (char === ')') {
-      parenDepth--;
-      current += char;
-    } else if (char === ',' && parenDepth === 0) {
-      // Regular comma outside parentheses
-      if (current.trim()) {
-        result.push(current.trim());
-      }
-      current = '';
-    } else {
-      current += char;
-    }
-  }
-
-  // Add the last part
-  if (current.trim()) {
-    result.push(current.trim());
-  }
-
-  return result;
-}
-
-/**
- * Split NAI prompt by commas while preserving:
- * - Curly braces groups: "a, {{b, c}}, d" -> ["a", "{{b, c}}", "d"]
- * - Square brackets groups: "a, [[b, c]], d" -> ["a", "[[b, c]]", "d"]
- * - Double colon patterns: "a, 1.2::b, c::, d" -> ["a", "1.2::b, c::", "d"]
- * Whitespace and extra comma between prompts should be trimmed:
- *   ",2:: a,,::, 3:: b,   c,d:: ,,  " -> ["2::a::", "3::b, c, d::"]
- */
-function splitNaiPrompt(input: string): string[] {
-  const result: string[] = [];
-  let current = '';
-  let curlyDepth = 0;
-  let squareDepth = 0;
-  let colonPatternDepth = 0; // Track nesting of :: patterns
-
-  for (let i = 0; i < input.length; i++) {
-    const char = input[i];
-    const nextChar = input[i + 1];
-
-    if (char === '{') {
-      curlyDepth++;
-      current += char;
-    } else if (char === '}') {
-      curlyDepth--;
-      current += char;
-    } else if (char === '[') {
-      squareDepth++;
-      current += char;
-    } else if (char === ']') {
-      squareDepth--;
-      current += char;
-    } else if (char === ':' && nextChar === ':') {
-      // Found ::
-      current += char;
-      current += nextChar;
-      i++; // Skip the second colon
-
-      // Check if this starts a weight::content:: pattern or ends it
-      const remaining = input.substring(i + 1);
-
-      // Check if this could be starting a pattern (number:: at the start of current)
-      // Pattern: current ends with "number::" and remaining has content before another ::
-      const startsPattern = /\d+::\s*$/.test(current) && remaining.match(/^\s*\S/);
-
-      // Check if this ends a pattern (:: followed by comma or end)
-      const endsPattern = remaining.match(/^\s*(,|$)/);
-
-      if (startsPattern) {
-        colonPatternDepth++;
-      } else if (endsPattern && colonPatternDepth > 0) {
-        colonPatternDepth--;
-      }
-    } else if (char === ',' && curlyDepth === 0 && squareDepth === 0 && colonPatternDepth === 0) {
-      // Regular comma outside bracket types and not in colon pattern
-      if (current.trim()) {
-        result.push(current.trim());
-      }
-      current = '';
-    } else {
-      current += char;
-    }
-  }
-
-  // Add the last part
-  if (current.trim()) {
-    result.push(current.trim());
-  }
-
-  return result;
-}
-
-/**
- * Convert Web UI/ComfyUI format to Novel AI format
- *
- * WebUI: (word:weight) or (word)
- * NAI: weight::word:: or word:: (for default 1.05)
- *
- * Examples:
- * - "(cat:1.2)" -> "1.2::cat::"
- * - "(cat)" -> "1.05::cat::"
- * - "(123abc:1.5)" -> "1.5::123abc ::" (space before :: for digit-ending words)
- */
-export function webuiToNai(webuiPrompt: string): string {
-  // First, remove all lora tags from the entire prompt
-  const promptWithoutLora = trimExtraWebuiTag(webuiPrompt);
-
-  return splitWebuiPrompt(promptWithoutLora)
-    .map((part) => {
-      const trimmed = part.trim();
-
-      // Replace underscores with spaces
-      const replaced = trimmed.replace(/_/g, ' ');
-
-      // Unescape brackets
-      const unescaped = replaced.replace(/\\\(/g, '(').replace(/\\\)/g, ')');
-
-      // Match (word:weight) or (word) format
-      // Allow optional spaces around the colon for weight syntax
-      const match = unescaped.match(/^\((.+?)(?:\s*:\s*(\d*\.?\d+))?\)$/);
-      if (!match) return unescaped; // Return original if no match
-
-      let word = match[1];
-      const weight = match[2] !== undefined ? parseFloat(match[2]) : 1.05;
-
-      // Normalize content inside parentheses: remove extra commas and spaces
-      // Normalize pattern: "  a,,,  b  " -> "a, b"
-      word = word
-        .trim()
-        .replace(/,+/g, ',') // Multiple consecutive commas -> single comma FIRST
-        .replace(/\s*,\s*/g, ', ') // Then normalize spaces around commas
-        .replace(/^,+|,+$/g, '') // Remove leading/trailing commas
-        .replace(/\s+/g, ' ') // Multiple spaces -> single space
-        .trim();
-
-      // Check if word contains digit OR ends with digit - needs space before final ::
-      // This prevents parsing ambiguity in NAI format
-      const containsDigit = /\d/.test(word);
-      if (containsDigit) {
-        return `${weight}::${word} ::`;
+/** Match structural brackets before unescaping literal brackets. */
+function bracketPairs(text: string, format: Format): Map<number, number> {
+  const pairs = new Map<number, number>();
+  const stack: number[] = [];
+  const closing: Record<string, string> = format === 'webui' ? { '(': ')' } : { '{': '}', '[': ']' };
+  for (let i = 0; i < text.length; i++) {
+    if (text[i] === '\\') {
+      i++;
+    } else if (closing[text[i]]) {
+      stack.push(i);
+    } else if (Object.values(closing).includes(text[i])) {
+      const start = stack.at(-1);
+      if (start !== undefined && closing[text[start]] === text[i]) {
+        stack.pop();
+        pairs.set(start, i);
       } else {
-        return `${weight}::${word}::`;
+        // A mismatched closer must not swallow later independent groups.
+        stack.length = 0;
       }
-    })
-    .join(', ');
+    }
+  }
+  return pairs;
 }
 
-/**
- * Format weight number, removing unnecessary trailing zeros
- */
+function parse(text: string, format: Format): Part[] {
+  const pairs = bracketPairs(text, format);
+  const parts: Part[] = [];
+  let plain = '';
+  const flush = () => {
+    if (plain) parts.push(plain);
+    plain = '';
+  };
+  for (let i = 0; i < text.length;) {
+    if (text[i] === '\\' && i + 1 < text.length) {
+      plain += text.slice(i, i + 2);
+      i += 2;
+      continue;
+    }
+    let end = pairs.get(i);
+    let contentStart = i + 1;
+    let after = end === undefined ? i + 1 : end + 1;
+    let weight = text[i] === '{' ? 1.1 : text[i] === '[' ? 0.9 : 1.05;
+    if (format === 'nai' && end === undefined && (i === 0 || !/[\w.+-]/.test(text[i - 1]))) {
+      const match = text.slice(i).match(NAI_WEIGHT);
+      if (match && Number.isFinite(Number(match[1]))) {
+        contentStart = i + match[0].length;
+        // Inside an explicit group, the next unescaped :: closes it, even
+        // when the content ends with digits or more text follows the group.
+        for (let j = contentStart; j < text.length - 1; j++) {
+          if (text[j] === '\\') j++;
+          else if (text.startsWith('::', j)) {
+            end = j;
+            after = j + 2;
+            weight = Number(match[1]);
+            break;
+          }
+        }
+      }
+    }
+    if (end !== undefined) {
+      let content = text.slice(contentStart, end).replace(/^[\s,]+|[\s,]+$/g, '');
+      if (format === 'webui') {
+        // Tolerate pasted trailing separators, e.g. (zombie:1.4,).
+        const match = content.match(WEBUI_WEIGHT);
+        if (match && !isEscaped(content, match.index!) && Number.isFinite(Number(match[1]))) {
+          weight = Number(match[1]);
+          content = content.slice(0, match.index).replace(/[\s,]+$/g, '');
+        }
+      }
+      if (content) {
+        flush();
+        parts.push({ weight, children: parse(content, format) });
+        i = after;
+        continue;
+      }
+    }
+    plain += text[i++];
+  }
+  flush();
+  return parts;
+}
+
 function formatWeight(weight: number): string {
-  // Round to 6 decimal places to avoid floating point errors
-  const rounded = Math.round(weight * 1000000) / 1000000;
-  // Remove trailing zeros and trailing decimal point
-  return rounded
-    .toString()
-    .replace(/(\.\d*?)0+$/, '$1')
-    .replace(/\.$/, '');
+  return String(Math.round(weight * 1e6) / 1e6);
 }
 
-/**
- * Convert Novel AI format to Web UI/ComfyUI format
- *
- * NAI formats:
- * 1. weight::word:: or weight::word :: (with optional space)
- * 2. {word} for 1.1 weight, {{word}} for 1.21 weight (nested curly braces)
- * 3. [word] for 0.9 weight, [[word]] for 0.81 weight (nested square brackets)
- * 4. Multi-tag support: {{a, b}} -> (a, b:1.21)
- *
- * WebUI: (word:weight) or (word) for default 1.05
- *
- * Examples:
- * - "1.2::cat::" -> "(cat:1.2)"
- * - "1.05::cat::" -> "(cat)"
- * - "1.5::123abc ::" -> "(123abc:1.5)"
- * - "{cat}" -> "(cat:1.1)"
- * - "{{cat}}" -> "(cat:1.21)"
- * - "[cat]" -> "(cat:0.9)"
- * - "[[cat]]" -> "(cat:0.81)"
- * - "{{a, b}}" -> "(a, b:1.21)"
- */
-export function naiToWebui(naiPrompt: string): string {
-  return splitNaiPrompt(naiPrompt)
-    .map((part) => {
-      const trimmed = part.trim();
-      const replaced = trimmed.replace(/_/g, ' ');
+function convertText(text: string, target: Format): string {
+  text = text.replace(/_/g, ' ');
+  if (target === 'nai') return text.replace(/\\([()])/g, '$1');
+  // Escape literal parentheses, but don't double-escape existing ones.
+  return text.replace(/\\[\s\S]|[()]/g, (char) => char === '(' ? '\\(' : char === ')' ? ' \\)' : char);
+}
 
-      // Check for nested curly braces {{{...}}}
-      // Count opening and closing braces to determine nesting level
-      const openCurly = replaced.match(/^\{+/);
-      const closeCurly = replaced.match(/\}+$/);
+/** Flatten nested weights by multiplying, keeping separators outside each group. */
+function render(parts: Part[], target: Format, weight?: number): string {
+  return parts.map((part) => {
+    if (typeof part !== 'string') {
+      return render(part.children, target, (weight ?? 1) * part.weight);
+    }
+    if (weight === undefined) return convertText(part, target);
+    const [, prefix, body, suffix] = part.match(/^([\s,]*)([\s\S]*?)([\s,]*)$/)!;
+    const content = normalize(convertText(body, target)).replace(/\s+/g, ' ');
+    if (!content) return part;
+    const value = formatWeight(weight);
+    const wrapped = target === 'nai'
+      ? `${value}::${content}${/\d/.test(content) ? ' ' : ''}::`
+      : value === '1.05' ? `(${content})` : `(${content}:${value})`;
+    return prefix + wrapped + suffix;
+  }).join('');
+}
 
-      if (openCurly && closeCurly && openCurly[0].length === closeCurly[0].length) {
-        const nestLevel = openCurly[0].length;
-        // Extract content between the brackets
-        let content = replaced.substring(nestLevel, replaced.length - nestLevel);
+/** Legacy defaults: WebUI () = 1.05; NAI {} = 1.1 and [] = 0.9. */
+export function webuiToNai(prompt: string): string {
+  return normalize(render(parse(trimExtraWebuiTag(prompt), 'webui'), 'nai'));
+}
 
-        // Make sure there are no unmatched brackets in content
-        const innerOpenCurly = (content.match(/\{/g) || []).length;
-        const innerCloseCurly = (content.match(/\}/g) || []).length;
-
-        if (innerOpenCurly === innerCloseCurly) {
-          const weight = Math.pow(1.1, nestLevel);
-
-          // Normalize content inside brackets
-          content = normalizeInsideBrackets(content);
-
-          // Escape parentheses in content
-          // Add space before closing paren when escaping for consistency with NAI format
-          const escapedContent = content.replace(/\(/g, '\\(').replace(/\)/g, ' \\)');
-          return `(${escapedContent}:${formatWeight(weight)})`;
-        }
-      }
-
-      // Check for nested square brackets [[[...]]]
-      const openSquare = replaced.match(/^\[+/);
-      const closeSquare = replaced.match(/\]+$/);
-
-      if (openSquare && closeSquare && openSquare[0].length === closeSquare[0].length) {
-        const nestLevel = openSquare[0].length;
-        // Extract content between the brackets
-        let content = replaced.substring(nestLevel, replaced.length - nestLevel);
-
-        // Make sure there are no unmatched brackets in content
-        const innerOpenSquare = (content.match(/\[/g) || []).length;
-        const innerCloseSquare = (content.match(/\]/g) || []).length;
-
-        if (innerOpenSquare === innerCloseSquare) {
-          const weight = Math.pow(0.9, nestLevel);
-
-          // Normalize content inside brackets
-          content = normalizeInsideBrackets(content);
-
-          // Escape parentheses in content
-          // Add space before closing paren when escaping for consistency with NAI format
-          const escapedContent = content.replace(/\(/g, '\\(').replace(/\)/g, ' \\)');
-          return `(${escapedContent}:${formatWeight(weight)})`;
-        }
-      }
-
-      // Match weight::word:: or weight::word :: format (allowing space)
-      // Allow optional spaces after :: delimiters
-      // Use simpler pattern that captures everything between the :: markers
-      const match = replaced.match(/^(\d*\.?\d+)::\s*(.+?)\s*::\s*$/);
-      if (!match) return replaced; // Return original if no match
-
-      const weight = parseFloat(match[1]);
-      let word = match[2].trim(); // Remove trailing spaces
-
-      // Normalize content
-      word = normalizeInsideBrackets(word);
-
-      // Escape parentheses in content
-      // Add space before closing paren when escaping for consistency with NAI format
-      const escapedWord = word.replace(/\(/g, '\\(').replace(/\)/g, ' \\)');
-
-      // If weight is default 1.05, don't show it
-      if (Math.abs(weight - 1.05) < 0.0001) {
-        return `(${escapedWord})`;
-      } else {
-        return `(${escapedWord}:${weight})`;
-      }
-    })
-    .join(', ');
+export function naiToWebui(prompt: string): string {
+  return normalize(render(parse(prompt, 'nai'), 'webui'));
 }

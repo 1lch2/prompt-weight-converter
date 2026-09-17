@@ -13,6 +13,22 @@ describe('trimExtraWebuiTag', () => {
 });
 
 describe('webuiToNai', () => {
+  it.each([
+    ['(zombie:1.4,)', '1.4::zombie::'],
+    ['( zombie : 1.4 , , ), (personification:1.3)', '1.4::zombie::, 1.3::personification::'],
+    ['portrait of (cat:1.2) in rain', 'portrait of 1.2::cat:: in rain'],
+    ['(cat:1.2) (dog:1.3)', '1.2::cat:: 1.3::dog::'],
+    ['((cat:1.2):1.5)', '1.8::cat::'],
+    ['(cat, (dog:1.2):1.5)', '1.5::cat::, 1.8::dog::'],
+    ['(cat:-.5), (dog:+1.4), (bird:0), (fish:2.)', '-0.5::cat::, 1.4::dog::, 0::bird::, 2::fish::'],
+    ['(cat,\ndog:1.2)', '1.2::cat, dog::'],
+    [String.raw`\(cat\), (dog:1.2)`, '(cat), 1.2::dog::'],
+    [String.raw`name\(, (dog:1.2)`, 'name(, 1.2::dog::'],
+    ['broken), (dog:1.2)', 'broken), 1.2::dog::'],
+    ['(unfinished, (dog:1.2)', '(unfinished, 1.2::dog::'],
+  ])('converts regression input %s', (input, expected) => {
+    expect(webuiToNai(input)).toBe(expected);
+  });
   it('should convert basic weighted and unweighted tags', () => {
     expect(webuiToNai('(cat:1.2)')).toBe('1.2::cat::');
     expect(webuiToNai('(cat)')).toBe('1.05::cat::');
@@ -58,6 +74,19 @@ describe('webuiToNai', () => {
 });
 
 describe('naiToWebui', () => {
+  it.each([
+    ['portrait of 1.2::cat:: in rain', 'portrait of (cat:1.2) in rain'],
+    ['1.2::cat:: 1.3::dog::', '(cat:1.2) (dog:1.3)'],
+    ['1.2::tag123::, 1.3::dog::', '(tag123:1.2), (dog:1.3)'],
+    ['-0.5::cat::, +1.4::dog::, 0::bird::', '(cat:-0.5), (dog:1.4), (bird:0)'],
+    ['{cat} {dog}', '(cat:1.1) (dog:1.1)'],
+    ['{cat, {dog}}', '(cat:1.1), (dog:1.21)'],
+    ['1.5::{cat}::', '(cat:1.65)'],
+    ['1.2::cat,\ndog::', '(cat, dog:1.2)'],
+    ['1.2::unfinished', '1.2::unfinished'],
+  ])('converts regression input %s', (input, expected) => {
+    expect(naiToWebui(input)).toBe(expected);
+  });
   it('should convert basic weighted tags', () => {
     expect(naiToWebui('1.2::cat::')).toBe('(cat:1.2)');
   });
@@ -124,6 +153,26 @@ describe('naiToWebui', () => {
 });
 
 describe('Round-trip conversion', () => {
+  it('converts the complete screenshot prompt without leaking weight syntax into text', () => {
+    const tail = 'blood on face, blood on clothes, blood, blood on breasts, veiny breasts, veiny legs, ';
+    const ending = ', white hair, purple streaked hair, two-tone hair, very long hair, absurdly long hair, floor-length hair, messy hair, bangs, hair between eyes, long ahoge, pink eyes, spiral eyes, swirl pupils, massive curled white ram horns, huge pink scarred halo made of thorns';
+    const input = `1girl, solo, (zombie:1.4,), (personification:1.3), ${tail}(stitched face:1.4)${ending}`;
+    const expected = `1girl, solo, 1.4::zombie::, 1.3::personification::, ${tail}1.4::stitched face::${ending}`;
+    expect(webuiToNai(input)).toBe(expected);
+    expect(naiToWebui(expected)).toBe(input.replace(':1.4,)', ':1.4)'));
+  });
+
+  it.each(['0', '-0.5', '.5', '+1.4', '2.', '1.05'])(
+    'keeps weight %s across whitespace, trailing commas and a round trip',
+    (weight) => {
+      for (const suffix of ['', ',', ', ,', '\n,, ']) {
+        const result = webuiToNai(`before, (tag123 : ${weight}${suffix}), (other:1.3), after`);
+        expect(result).toBe(`before, ${Number(weight)}::tag123 ::, 1.3::other::, after`);
+        expect(webuiToNai(naiToWebui(result))).toBe(result);
+      }
+    }
+  );
+
   it('should maintain consistency: WebUI -> NAI -> WebUI', () => {
     const original = '(cat:1.2), (dog), (bird:1.5)';
     const nai = webuiToNai(original);
