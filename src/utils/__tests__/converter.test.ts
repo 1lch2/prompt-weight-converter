@@ -78,13 +78,38 @@ describe('naiToWebui', () => {
     ['portrait of 1.2::cat:: in rain', 'portrait of (cat:1.2) in rain'],
     ['1.2::cat:: 1.3::dog::', '(cat:1.2) (dog:1.3)'],
     ['1.2::tag123::, 1.3::dog::', '(tag123:1.2), (dog:1.3)'],
+    ['1.2::a, 123:: in rain, 1.3::dog::', '(a, 123:1.2) in rain, (dog:1.3)'],
+    ['1.2::a, 123:: 1.3::dog::', '(a, 123:1.2) (dog:1.3)'],
     ['-0.5::cat::, +1.4::dog::, 0::bird::', '(cat:-0.5), (dog:1.4), (bird:0)'],
     ['{cat} {dog}', '(cat:1.1) (dog:1.1)'],
     ['{cat, {dog}}', '(cat:1.1), (dog:1.21)'],
     ['1.5::{cat}::', '(cat:1.65)'],
     ['1.2::cat,\ndog::', '(cat, dog:1.2)'],
-    ['1.2::unfinished', '1.2::unfinished'],
   ])('converts regression input %s', (input, expected) => {
+    expect(naiToWebui(input)).toBe(expected);
+  });
+
+  it('applies all six levels to the inner tags and restores the outer weight afterwards', () => {
+    const input = 'indoors,day,window,curtains,pillow,blanket,dappled sunlight,light rays,steam,hot,depth of field,foreshortening,white collared shirt,oversized shirt,long sleeves,lace panties,naked shirt,groin,curvy,cameltoe,collarbone,navel,stomach,thigh gap,{{on bed,{{{{under covers,lying,on side}}}},smile,seductive smile,smug,shushing,finger to mouth,index finger raised,looking at viewer}},steaming body,heavy breathing,heart,sweat,spoken heart,blush,';
+    const expected = 'indoors, day, window, curtains, pillow, blanket, dappled sunlight, light rays, steam, hot, depth of field, foreshortening, white collared shirt, oversized shirt, long sleeves, lace panties, naked shirt, groin, curvy, cameltoe, collarbone, navel, stomach, thigh gap, (on bed:1.21), (under covers, lying, on side:1.771561), (smile, seductive smile, smug, shushing, finger to mouth, index finger raised, looking at viewer:1.21), steaming body, heavy breathing, heart, sweat, spoken heart, blush';
+    expect(naiToWebui(input)).toBe(expected);
+    expect(naiToWebui(webuiToNai(expected))).toBe(expected);
+  });
+
+  it.each([
+    ['{{a, b}, tail', '(a, b:1.21), tail'],
+    ['{1.2::a, b::, tail', '(a, b:1.32), tail'],
+    ['{a, [b], tail', '(a:1.1), (b:0.9), tail'],
+    ['[[a, tail', '(a:0.81), tail'],
+    ['{a, [b}, c], {d}', '(a:1.1), (b:0.99), c, (d:1.1)'],
+    ['a}}, {b], [c}, d', 'a, (b:1.1), (c:0.9), d'],
+    ['{}, [ , ], {{ }}, 1.2::::, tail', 'tail'],
+    ['1.2::unfinished', '(unfinished:1.2)'],
+    ['1.05::a\\', '(a\\\\)'],
+    ['1.2::a, 1.3::b::, c', '(a:1.2), (b:1.3), c'],
+    ['1.2::a, 123::, ::, {b}', '(a, 123:1.2), (b:1.1)'],
+    [String.raw`\{literal\}, \[text\], {a\}, b}, [c`, String.raw`\{literal\}, \[text\], (a\}, b:1.1), (c:0.9)`],
+  ])('repairs malformed NAI syntax locally in %s', (input, expected) => {
     expect(naiToWebui(input)).toBe(expected);
   });
   it('should convert basic weighted tags', () => {

@@ -84,6 +84,8 @@ type Part = string | { weight: number; children: Part[] };
 const NUMBER = '[+-]?(?:\\d+(?:\\.\\d*)?|\\.\\d+)';
 const WEBUI_WEIGHT = new RegExp(`:\\s*(${NUMBER})\\s*$`);
 const NAI_WEIGHT = new RegExp(`^(${NUMBER})\\s*::`);
+const NAI_NUMERIC_TAG = new RegExp(`,\\s*${NUMBER}\\s*$`);
+const NAI_WEIGHT_SUFFIX = new RegExp(`(?:^|[\\s,])${NUMBER}\\s*$`);
 
 export function trimExtraWebuiTag(prompt: string): string {
   return prompt.replace(/<lora:[^>]+>/g, '');
@@ -110,17 +112,57 @@ function bracketPairs(text: string, format: Format): Map<number, number> {
     } else if (closing[text[i]]) {
       stack.push(i);
     } else if (Object.values(closing).includes(text[i])) {
-      const start = stack.at(-1);
-      if (start !== undefined && closing[text[start]] === text[i]) {
-        stack.pop();
-        pairs.set(start, i);
-      } else {
-        // A mismatched closer must not swallow later independent groups.
-        stack.length = 0;
+      // Prefer the matching outer group in "{a, [b}". If no opener
+      // matches, treat the closer as a typo for the innermost one.
+      let index = stack.length - 1;
+      while (index >= 0 && closing[text[stack[index]]] !== text[i]) index--;
+      if (index < 0) index = stack.length - 1;
+      if (index >= 0) {
+        pairs.set(stack[index], i);
+        stack.length = index;
       }
     }
   }
   return pairs;
+}
+
+function nextDelimiter(text: string, start: number): number | undefined {
+  for (let i = start; i < text.length - 1; i++) {
+    if (text[i] === '\\') i++;
+    else if (text.startsWith('::', i)) return i;
+  }
+}
+
+function naiWeightAt(text: string, index: number) {
+  if (index > 0 && /[\w.+-]/.test(text[index - 1])) return;
+  const match = text.slice(index).match(NAI_WEIGHT);
+  if (!match || !Number.isFinite(Number(match[1]))) return;
+  const start = index + match[0].length;
+  let close = nextDelimiter(text, start);
+  // In "1.2::a, 1.3::b::" the first group is missing its closer.
+  // Preserve a numeric final tag unless the next group has its own body and closer.
+  if (close !== undefined && NAI_NUMERIC_TAG.test(text.slice(start, close))) {
+    const next = nextDelimiter(text, close + 2);
+    if (next !== undefined) {
+      const body = text.slice(close + 2, next).trim();
+      if (body && !body.startsWith(',') && !NAI_WEIGHT_SUFFIX.test(body)) close = undefined;
+    }
+  }
+  return { start, weight: Number(match[1]), close };
+}
+
+/** Stop an unclosed group at the next separator, keeping complete subgroups intact. */
+function recoveryEnd(text: string, start: number, pairs: Map<number, number>): number {
+  for (let i = start; i < text.length; i++) {
+    if (text[i] === '\\') i++;
+    else if (text[i] === ',') return i;
+    else if (pairs.has(i)) i = pairs.get(i)!;
+    else {
+      const close = naiWeightAt(text, i)?.close;
+      if (close !== undefined) i = close + 1;
+    }
+  }
+  return text.length;
 }
 
 function parse(text: string, format: Format): Part[] {
@@ -141,20 +183,20 @@ function parse(text: string, format: Format): Part[] {
     let contentStart = i + 1;
     let after = end === undefined ? i + 1 : end + 1;
     let weight = text[i] === '{' ? 1.1 : text[i] === '[' ? 0.9 : 1.05;
-    if (format === 'nai' && end === undefined && (i === 0 || !/[\w.+-]/.test(text[i - 1]))) {
-      const match = text.slice(i).match(NAI_WEIGHT);
-      if (match && Number.isFinite(Number(match[1]))) {
-        contentStart = i + match[0].length;
-        // Inside an explicit group, the next unescaped :: closes it, even
-        // when the content ends with digits or more text follows the group.
-        for (let j = contentStart; j < text.length - 1; j++) {
-          if (text[j] === '\\') j++;
-          else if (text.startsWith('::', j)) {
-            end = j;
-            after = j + 2;
-            weight = Number(match[1]);
-            break;
-          }
+    if (format === 'nai' && end === undefined) {
+      if (text[i] === '}' || text[i] === ']' || text.startsWith('::', i)) {
+        i += text[i] === ':' ? 2 : 1;
+        continue;
+      }
+      if (text[i] === '{' || text[i] === '[') {
+        end = after = recoveryEnd(text, contentStart, pairs);
+      } else {
+        const group = naiWeightAt(text, i);
+        if (group) {
+          contentStart = group.start;
+          weight = group.weight;
+          end = group.close ?? recoveryEnd(text, contentStart, pairs);
+          after = group.close === undefined ? end : group.close + 2;
         }
       }
     }
@@ -171,6 +213,8 @@ function parse(text: string, format: Format): Part[] {
       if (content) {
         flush();
         parts.push({ weight, children: parse(content, format) });
+      }
+      if (content || format === 'nai') {
         i = after;
         continue;
       }
@@ -200,8 +244,10 @@ function render(parts: Part[], target: Format, weight?: number): string {
     }
     if (weight === undefined) return convertText(part, target);
     const [, prefix, body, suffix] = part.match(/^([\s,]*)([\s\S]*?)([\s,]*)$/)!;
-    const content = normalize(convertText(body, target)).replace(/\s+/g, ' ');
+    let content = normalize(convertText(body, target)).replace(/\s+/g, ' ');
     if (!content) return part;
+    // A dangling escape must not consume the generated weight suffix or closer.
+    if (target === 'webui' && isEscaped(content, content.length)) content += '\\';
     const value = formatWeight(weight);
     const wrapped = target === 'nai'
       ? `${value}::${content}${/\d/.test(content) ? ' ' : ''}::`
